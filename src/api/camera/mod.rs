@@ -632,7 +632,15 @@ pub(super) struct DurationInSec(Duration);
 
 impl serde::Serialize for DurationInSec {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.as_secs_f64().serialize(serializer)
+        // `Duration::as_secs_f64` rounds twice (the nanoseconds divided by 1e9, then
+        // the sum with the seconds), so it is not always the double closest to the
+        // duration: 1.118 s comes out as 1.1179999999999999. Parsing the duration's
+        // exact decimal form rounds once, to the closest double, so a `StartExposure`
+        // of 1.118 is reported back by `LastExposureDuration` as 1.118.
+        let seconds: f64 = format!("{}.{:09}", self.0.as_secs(), self.0.subsec_nanos())
+            .parse()
+            .map_err(serde::ser::Error::custom)?;
+        seconds.serialize(serializer)
     }
 }
 
@@ -642,5 +650,37 @@ impl<'de> serde::Deserialize<'de> for DurationInSec {
         Ok(Self(
             Duration::try_from_secs_f64(seconds).map_err(serde::de::Error::custom)?,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DurationInSec;
+    use std::time::Duration;
+
+    // Each of these durations is one whose `Duration::as_secs_f64` is a double
+    // away from the closest one (1.1179999999999999, 1.3599999999999999,
+    // 4.5600000000000005). serde_json writes the shortest form that reads back as
+    // the same double, so the string shows which double was serialized.
+    #[test]
+    fn serializes_the_closest_double() {
+        for (millis, expected) in [(1118, "1.118"), (1360, "1.36"), (4560, "4.56")] {
+            let serialized =
+                serde_json::to_string(&DurationInSec::from(Duration::from_millis(millis)))
+                    .expect("duration serializes");
+            assert_eq!(serialized, expected, "{millis} ms");
+        }
+    }
+
+    // `StartExposure` reads its duration through `deserialize`, and
+    // `LastExposureDuration` reports it through `serialize`.
+    #[test]
+    fn a_deserialized_duration_serializes_back_unchanged() {
+        for wire in ["1.118", "1.36", "4.56", "3600.123456789"] {
+            let duration: DurationInSec =
+                serde_json::from_str(wire).expect("duration deserializes");
+            let serialized = serde_json::to_string(&duration).expect("duration serializes");
+            assert_eq!(serialized, wire);
+        }
     }
 }
