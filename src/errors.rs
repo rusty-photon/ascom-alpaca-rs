@@ -128,13 +128,13 @@ pub struct ASCOMError {
 
 impl<'de> Deserialize<'de> for ASCOMError {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Read as ASCOM's own client does (ASCOMLibrary `RemoteDevice.cs`): absent fields are a
+        // success (Starfront's site devices omit them), and any message is an error, since the
+        // Device API's `AlpacaResponse.ErrorMessage` says "If an error message is returned, a non
+        // zero error number must also be returned".
         #[derive(Deserialize)]
         #[serde(rename_all = "PascalCase")]
         struct Repr {
-            // The specification puts both fields on every response, but a server that leaves them
-            // out (Starfront's site devices do, on every reply) still answers successfully, and
-            // ASCOM's own clients read it that way: a missing number is success, a missing message
-            // is empty.
             #[serde(default)]
             error_number: i32,
             #[serde(default)]
@@ -146,15 +146,20 @@ impl<'de> Deserialize<'de> for ASCOMError {
             error_message,
         } = Repr::deserialize(deserializer)?;
 
-        // A zero error number is success; anything else goes through the shared out-of-range
-        // handling so the JSON and `imagebytes` paths agree (issue #22).
-        Ok(if error_number == 0 {
+        // A message alone is `UNSPECIFIED`; a number goes through the shared out-of-range handling
+        // so the JSON and `imagebytes` paths agree (issue #22).
+        Ok(if error_number != 0 {
+            Self::new_with_unbounded_code(error_number, &error_message)
+        } else if error_message.is_empty() {
             Self {
                 code: ASCOMErrorCode::OK,
                 message: error_message,
             }
         } else {
-            Self::new_with_unbounded_code(error_number, &error_message)
+            Self {
+                code: ASCOMErrorCode::UNSPECIFIED,
+                message: error_message,
+            }
         })
     }
 }
@@ -320,8 +325,8 @@ mod tests {
         Ok(())
     }
 
-    // A server that leaves the error fields out answers successfully: a missing number is `OK`
-    // and a missing message is empty, while a number given alone still reports its error.
+    // A server that leaves the error fields out answers successfully, a message without a number
+    // is an error, and a number given alone still reports its error.
     #[test]
     fn missing_error_fields_read_as_success() -> eyre::Result<()> {
         assert_matches!(
@@ -339,6 +344,20 @@ mod tests {
                 ..
             }
         );
+
+        // A message is an error even without a number, or with a zero one.
+        for body in [
+            r#"{"ErrorMessage": "refused"}"#,
+            r#"{"ErrorNumber": 0, "ErrorMessage": "refused"}"#,
+        ] {
+            assert_matches!(
+                serde_json::from_str(body)?,
+                ASCOMError {
+                    code: ASCOMErrorCode::UNSPECIFIED,
+                    message,
+                } if message == "refused"
+            );
+        }
 
         assert_matches!(
             serde_json::from_str(r#"{"ErrorNumber": 1025}"#)?,

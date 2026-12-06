@@ -311,6 +311,56 @@ mod tests {
         Ok(())
     }
 
+    /// A device reply that carries a message without an error number is an error.
+    #[cfg(feature = "safety_monitor")]
+    #[tokio::test]
+    async fn a_device_reply_with_a_message_and_no_number_is_an_error() -> eyre::Result<()> {
+        use crate::api::TypedDevice;
+
+        let app = axum::Router::new()
+            .route(
+                "/management/v1/configureddevices",
+                axum::routing::get(|| async {
+                    axum::Json(serde_json::json!({
+                        "Value": [{
+                            "DeviceName": "Roof",
+                            "DeviceType": "SafetyMonitor",
+                            "DeviceNumber": 0_u32,
+                            "UniqueID": "roof"
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/safetymonitor/0/connected",
+                axum::routing::put(|| async {
+                    axum::Json(serde_json::json!({
+                        "ClientTransactionID": 2_u32,
+                        "ServerTransactionID": 2_u32,
+                        "ErrorMessage": "refused"
+                    }))
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let _server = tokio::spawn(axum::serve(listener, app).into_future());
+
+        let client = Client::new(format!("http://{addr}/"))?;
+        let devices: Vec<TypedDevice> = client.get_devices().await?.collect();
+        let [TypedDevice::SafetyMonitor(monitor)] = devices.as_slice() else {
+            eyre::bail!("expected the one listed safety monitor, got {devices:?}");
+        };
+        let Err(err) = monitor.set_connected(true).await else {
+            eyre::bail!("a reply with a message and no number was read as a success");
+        };
+        eyre::ensure!(
+            err.code == crate::ASCOMErrorCode::UNSPECIFIED && err.message == "refused",
+            "expected UNSPECIFIED carrying the message, got {err:?}",
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn new_with_client_uses_injected_http_client() -> eyre::Result<()> {
         let app = axum::Router::new().fallback(|req: axum::extract::Request| async move {
