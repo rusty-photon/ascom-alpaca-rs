@@ -256,7 +256,7 @@ mod tests {
     #[cfg(feature = "safety_monitor")]
     #[tokio::test]
     async fn device_responses_without_error_fields_are_successes() -> eyre::Result<()> {
-        use crate::api::{Device, SafetyMonitor, TypedDevice};
+        use crate::api::TypedDevice;
 
         let app = axum::Router::new()
             .route(
