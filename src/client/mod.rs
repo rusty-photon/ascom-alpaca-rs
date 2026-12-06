@@ -251,6 +251,66 @@ impl Client {
 mod tests {
     use super::*;
 
+    /// A server that leaves `ErrorNumber` and `ErrorMessage` out of its device responses still
+    /// answers: a connect without them succeeds, and a read gives its value.
+    #[cfg(feature = "safety_monitor")]
+    #[tokio::test]
+    async fn device_responses_without_error_fields_are_successes() -> eyre::Result<()> {
+        use crate::api::TypedDevice;
+
+        let app = axum::Router::new()
+            .route(
+                "/management/v1/configureddevices",
+                axum::routing::get(|| async {
+                    axum::Json(serde_json::json!({
+                        "ClientTransactionID": 1_u32,
+                        "ServerTransactionID": 1_u32,
+                        "Value": [{
+                            "DeviceName": "Roof",
+                            "DeviceType": "SafetyMonitor",
+                            "DeviceNumber": 0_u32,
+                            "UniqueID": "roof"
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/safetymonitor/0/connected",
+                axum::routing::put(|| async {
+                    axum::Json(serde_json::json!({
+                        "ClientTransactionID": 2_u32,
+                        "ServerTransactionID": 2_u32
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/safetymonitor/0/issafe",
+                axum::routing::get(|| async {
+                    axum::Json(serde_json::json!({
+                        "Value": true,
+                        "ClientTransactionID": 3_u32,
+                        "ServerTransactionID": 3_u32
+                    }))
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let _server = tokio::spawn(axum::serve(listener, app).into_future());
+
+        let client = Client::new(format!("http://{addr}/"))?;
+        let devices: Vec<TypedDevice> = client.get_devices().await?.collect();
+        let [TypedDevice::SafetyMonitor(monitor)] = devices.as_slice() else {
+            eyre::bail!("expected the one listed safety monitor, got {devices:?}");
+        };
+        monitor.set_connected(true).await?;
+        eyre::ensure!(
+            monitor.is_safe().await?,
+            "expected IsSafe true from the response's Value"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn new_with_client_uses_injected_http_client() -> eyre::Result<()> {
         let app = axum::Router::new().fallback(|req: axum::extract::Request| async move {
