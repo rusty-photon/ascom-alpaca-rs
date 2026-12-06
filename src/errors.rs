@@ -131,7 +131,13 @@ impl<'de> Deserialize<'de> for ASCOMError {
         #[derive(Deserialize)]
         #[serde(rename_all = "PascalCase")]
         struct Repr {
+            // The specification puts both fields on every response, but a server that leaves them
+            // out (Starfront's site devices do, on every reply) still answers successfully, and
+            // ASCOM's own clients read it that way: a missing number is success, a missing message
+            // is empty.
+            #[serde(default)]
             error_number: i32,
+            #[serde(default)]
             error_message: Cow<'static, str>,
         }
 
@@ -309,6 +315,37 @@ mod tests {
                 code: ASCOMErrorCode::INVALID_VALUE,
                 ..
             }
+        );
+
+        Ok(())
+    }
+
+    // A server that leaves the error fields out answers successfully: a missing number is `OK`
+    // and a missing message is empty, while a number given alone still reports its error.
+    #[test]
+    fn missing_error_fields_read_as_success() -> eyre::Result<()> {
+        assert_matches!(
+            serde_json::from_str("{}")?,
+            ASCOMError {
+                code: ASCOMErrorCode::OK,
+                message,
+            } if message.is_empty()
+        );
+
+        assert_matches!(
+            serde_json::from_str(r#"{"ErrorMessage": ""}"#)?,
+            ASCOMError {
+                code: ASCOMErrorCode::OK,
+                ..
+            }
+        );
+
+        assert_matches!(
+            serde_json::from_str(r#"{"ErrorNumber": 1025}"#)?,
+            ASCOMError {
+                code: ASCOMErrorCode::INVALID_VALUE,
+                message,
+            } if message.is_empty()
         );
 
         Ok(())
